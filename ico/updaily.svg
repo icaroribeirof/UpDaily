@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>UPDAILY</title>
+  <rect width="64" height="64" rx="15" fill="#285560"/>
+  <path d="M32 47c-5-4-11-5-19-4V23c8-1 14 1 19 5 5-4 11-6 19-5v20c-8-1-14 0-19 4Z" fill="none" stroke="#fffefa" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 46V15m-6 6 6-6 6 6" fill="none" stroke="#d3e5c9" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
