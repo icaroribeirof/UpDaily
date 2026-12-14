@@ -1,0 +1,1 @@
+@keyframes enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}.card,.row{animation:enter .28s ease both}
