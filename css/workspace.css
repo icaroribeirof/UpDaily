@@ -48,6 +48,7 @@
 :root .error, :root .danger-text { color: #8a2d43; }
 :root[data-theme='dark'] .error, :root[data-theme='dark'] .danger-text { color: #ffa6b3; }
 :root button.danger-button:not(.ghost) { background: #8a2d43; }
+.button-icon { margin-inline-end: .4em; vertical-align: middle; }
 :root .landing { background: var(--canvas); }
 :root .landing main { border-inline-start: 1px solid var(--stroke); }
 :root .activity-content a.button { color: #fff; display: inline-block; }

@@ -2,7 +2,7 @@ import { createApp, reactive, computed, onMounted } from 'vue';
 import { UserMenu, WorkspaceDialog, navigation } from '../components/workspace.js';
 import { ProfilePage } from './profile.js';
 import { SettingsPage } from './settings.js';
-import { Laugh, Smile, Meh, Frown, Annoyed } from 'lucide-vue-next';
+import { Laugh, Smile, Meh, Frown, Annoyed, Trash2 } from 'lucide-vue-next';
 const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date());
 const dateKey = date => [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
 const format = date => date.split('-').reverse().join('/');
@@ -15,6 +15,21 @@ const goalValue = (goal, amount, percent) => {
   return percent+'%';
 };
 const goalStep = goal => goal.goal_type==='financial' && goal.currency!=='JPY' ? 0.01 : 1;
+const habitScale = 1_000_000;
+const habitNumber = new Intl.NumberFormat('pt-BR',{maximumFractionDigits:6});
+const habitInputNumber = new Intl.NumberFormat('pt-BR',{useGrouping:false,maximumFractionDigits:6});
+const formatQuantity = value => habitNumber.format(Number(value));
+const quantityInput = value => habitInputNumber.format(Number(value));
+function normalizeQuantity(value, max, allowZero = false) {
+  const decimal = String(value).trim().replace(',', '.');
+  if (!/^[0-9]+(?:\.[0-9]{1,6})?$/.test(decimal)) {
+    throw new Error('Informe uma quantidade com até seis casas decimais.');
+  }
+  if (Number(decimal)>max || (!allowZero && Number(decimal)===0)) {
+    throw new Error(allowZero ? `Informe uma quantidade de 0 a ${max}.` : `Informe uma quantidade maior que zero e de até ${max}.`);
+  }
+  return decimal;
+}
 
 export function mountActivity(page) {
   let csrf = '';
@@ -29,13 +44,13 @@ export function mountActivity(page) {
   }
 
   createApp({
-    components:{UserMenu,WorkspaceDialog,ProfilePage,SettingsPage},
+    components:{UserMenu,WorkspaceDialog,ProfilePage,SettingsPage,Trash2},
     setup() {
       const isHabit = page==='habits';
       const domain = isHabit ? 'habitos' : 'metas';
       const state = reactive({
         busy:false,ready:false,error:'',notice:'',entries:[],emotions:[],items:[],history:[],activity:null,
-        profile:null,preferences:null,confirmDelete:false,goalToDelete:null,moodOpen:false,itemOpen:false,baseline:'',search:'',
+        profile:null,preferences:null,confirmDelete:false,itemToDelete:null,checkinEdit:null,moodOpen:false,itemOpen:false,baseline:'',search:'',
         entry:null,editing:false,diaryPage:1,more:false,amounts:{},moodSaved:false,
         month:new Date(today+'T12:00:00'),selected:today,
         mood:{emotion_id:null,intensity:5,energy:5,stress:5,sleep_quality:5,context:''},
@@ -59,7 +74,7 @@ export function mountActivity(page) {
         return [
           ...(data?.diary.filter(row=>row.entry_date===date).map(row=>({text:row.title || 'Registro sem título',id:row.id,detail:Number(row.is_draft)?'Rascunho':row.note?'Nota '+row.note+'/10':''})) ?? []),
           ...(data?.moods.filter(row=>row.checkin_date===date).map(row=>({text:'Humor · '+row.label,color:row.color})) ?? []),
-          ...(data?.habits.filter(row=>row.completed_on===date).map(row=>({text:row.name+' · '+row.quantity+' realizados'})) ?? []),
+          ...(data?.habits.filter(row=>row.completed_on===date).map(row=>({text:row.name+' · '+formatQuantity(row.quantity)+' realizados'})) ?? []),
           ...(data?.goals.filter(row=>row.checked_on===date).map(row=>({text:row.title+' · '+goalValue(row,row.amount,row.progress)})) ?? []),
         ];
       }
@@ -70,7 +85,7 @@ export function mountActivity(page) {
         if (item.frequency==='weekly') start.setDate(start.getDate()-(start.getDay()+6)%7);
         if (item.frequency==='annual') start.setMonth(0,1);
         return historyFor(item.id).filter(row=>row.completed_on>=dateKey(start) && row.completed_on<=today)
-          .reduce((sum,row)=>sum+Number(row.quantity),0);
+          .reduce((sum,row)=>sum+Math.round(Number(row.quantity)*habitScale),0)/habitScale;
       }
       async function run(task, notice='') {
         if (state.busy) return;
@@ -96,7 +111,7 @@ export function mountActivity(page) {
         state.items=result.items; state.history=result.history;
         state.currencies=result.currencies;
         state.amounts=Object.fromEntries(result.items.map(item=>[item.id,isHabit
-          ? historyFor(item.id).find(row=>row.completed_on===today)?.quantity ?? 1 : item.current_amount ?? item.progress]));
+          ? quantityInput(historyFor(item.id).find(row=>row.completed_on===today)?.quantity ?? 1) : item.current_amount ?? item.progress]));
       }
       async function loadCalendar() {
         state.activity=await api('insights/?'+new URLSearchParams({from:days.value.find(Boolean),to:days.value.at(-1)}));
@@ -157,27 +172,37 @@ export function mountActivity(page) {
       const saveMood = () => run(async()=>{ await api('humor/','POST',state.mood); state.moodOpen=false; await loadMood(); },'Check-in salvo.');
       const createItem = () => run(async()=>{
         const id=state.item.id;
-        await api(domain+'/'+(id?'?id='+id:''),id?'PUT':'POST',state.item);
+        const body=isHabit ? {...state.item,target_count:normalizeQuantity(state.item.target_count,1000000)} : state.item;
+        await api(domain+'/'+(id?'?id='+id:''),id?'PUT':'POST',body);
         state.itemOpen=false; state.item=blankItem(); await loadItems();
       },state.item.id?'Hábito atualizado.':'Item criado.');
       const editHabit = item => {
         state.item={...item};
+        if (isHabit) state.item.target_count=quantityInput(item.target_count);
         state.baseline=JSON.stringify(state.item); state.itemOpen=true;
       };
       const cancelHabit = () => { state.itemOpen=false; state.item=blankItem(); };
       const openMood = () => { state.baseline=JSON.stringify(state.mood); state.moodOpen=true; };
       const closeMood = () => { state.mood=JSON.parse(state.baseline); state.moodOpen=false; };
-      const checkItem = (id,amount) => run(async()=>{
-        await api(domain+'/?action=checkin','POST',{id,amount}); await loadItems();
+      const editCheckin = row => {
+        state.error='';
+        state.checkinEdit={id:row.habit_id,date:row.completed_on,amount:quantityInput(row.quantity)};
+        state.baseline=JSON.stringify(state.checkinEdit);
+      };
+      const checkItem = (id,amount,date) => run(async()=>{
+        const body={id,amount:isHabit ? normalizeQuantity(amount,99,amount===0) : amount,date};
+        await api(domain+'/?action=checkin','POST',body);
+        state.checkinEdit=null;
+        await loadItems();
       },isHabit && amount===0?'Check-in removido.':'Check-in salvo.');
-      const deleteGoal = () => run(async()=>{
-        const id=state.goalToDelete.id;
-        await api('metas/?id='+encodeURIComponent(id),'DELETE');
+      const deleteItem = () => run(async()=>{
+        const id=state.itemToDelete.id;
+        await api(domain+'/?id='+encodeURIComponent(id),'DELETE');
         state.items=state.items.filter(item=>item.id!==id);
-        state.history=state.history.filter(row=>String(row.goal_id)!==String(id));
+        state.history=state.history.filter(row=>String(row.habit_id ?? row.goal_id)!==String(id));
         delete state.amounts[id];
-        state.goalToDelete=null;
-      },'Meta excluída.');
+        state.itemToDelete=null;
+      },isHabit?'Hábito excluído.':'Meta excluída.');
       const changeMonth = step => run(async()=>{
         const previous=state.month;
         state.month=new Date(previous.getFullYear(),previous.getMonth()+step,1);
@@ -188,7 +213,7 @@ export function mountActivity(page) {
       return {page,navigation,state,isHabit,today,format,faces,days,monthLabel,events,historyFor,progress,
         newEntry,openEntry,saveEntry,deleteEntry,paginate,saveMood,createItem,checkItem,changeMonth,logout,
         editHabit,cancelHabit,periods,goalValue,goalStep,api,editEntry,closeEntry,openMood,closeMood,
-        changed:value=>JSON.stringify(value)!==state.baseline,monthTotals,chartMax,deleteGoal,
+        changed:value=>JSON.stringify(value)!==state.baseline,monthTotals,chartMax,deleteItem,editCheckin,formatQuantity,
         title:({profile:'Perfil',settings:'Configurações'})[page] ?? navigation.find(item=>item[0]===page)?.[2]};
     },
     template:`
@@ -205,7 +230,7 @@ export function mountActivity(page) {
     <template v-if="page==='dashboard'">
       <div v-if="state.ready" class="welcome-band"><div><h2>Olá, {{state.profile?.full_name?.split(' ')[0]}}.</h2><p>Como você quer lembrar de hoje?</p></div><a class="button" href="diario.php?new=1">Escrever no diário</a></div>
       <div v-if="state.activity" class="grid">
-        <article class="card"><h2>Registros nesta semana</h2><div class="metric">{{state.activity.counts.entries}}</div></article>
+        <article class="card"><h2>Registros no diário nesta semana</h2><div class="metric">{{state.activity.counts.entries}}</div></article>
         <article class="card"><h2>Check-ins de hábitos nesta semana</h2><div class="metric">{{state.activity.counts.completions}}</div></article>
         <article class="card"><h2>Metas concluídas</h2><div class="metric">{{state.activity.counts.goals_completed}}</div></article>
       </div>
@@ -277,7 +302,7 @@ export function mountActivity(page) {
         <form class="editor" @submit.prevent="createItem">
           <template v-if="isHabit"><label>Nome<input id="item-name" required maxlength="100" v-model="state.item.name"></label>
             <label>Frequência<select v-model="state.item.frequency"><option value="daily">Diária</option><option value="weekly">Semanal</option><option value="annual">Anual</option></select></label>
-            <label>Quantidade desejada no período<input type="number" required min="1" max="1000000" v-model.number="state.item.target_count"></label>
+            <label>Quantidade desejada no período<input type="text" inputmode="decimal" required v-model="state.item.target_count"></label>
           </template>
           <template v-else>
             <label>Título<input required maxlength="140" v-model="state.item.title"></label>
@@ -296,25 +321,40 @@ export function mountActivity(page) {
           <h3>{{item.name || item.title}}</h3>
           <div class="activity-actions">
             <button class="ghost" type="button" :disabled="state.busy" @click="editHabit(item)">{{isHabit?'Editar hábito':'Editar meta'}}</button>
-            <button v-if="!isHabit" class="ghost danger-text" type="button" :disabled="state.busy" @click="state.error=''; state.goalToDelete=item">Excluir meta</button>
+            <button class="ghost danger-text" type="button" :disabled="state.busy" @click="state.error=''; state.itemToDelete=item"><Trash2 v-if="isHabit" class="button-icon" :size="16" aria-hidden="true"/>{{isHabit?'Excluir hábito':'Excluir meta'}}</button>
           </div>
-          <p v-if="isHabit">{{progress(item)}} de {{item.target_count}} {{periods[item.frequency]}}</p>
+          <p v-if="isHabit">{{formatQuantity(progress(item))}} de {{formatQuantity(item.target_count)}} {{periods[item.frequency]}}</p>
           <p v-else>{{goalValue(item,item.current_amount,item.progress)}}<template v-if="item.target_amount"> de {{goalValue(item,item.target_amount,100)}} ({{item.progress}}%)</template> · {{item.status==='completed'?'Concluída':'Progresso atual'}}</p>
           <progress :aria-label="'Progresso de '+(item.name || item.title)" :max="isHabit?item.target_count:100" :value="progress(item)"></progress>
           <form class="editor" v-if="!Number(item.is_archived)" @submit.prevent="checkItem(item.id,state.amounts[item.id])">
-            <label>{{isHabit?'Quantidade realizada hoje':item.goal_type==='financial'?'Total acumulado ('+item.currency+')':item.goal_type==='numeric'?'Total acumulado':'Progresso de hoje (%)'}}<input type="number" required :min="isHabit?1:0" :max="isHabit?99:item.goal_type==='percentage'?100:null" :step="goalStep(item)" v-model.number="state.amounts[item.id]"></label>
+            <label v-if="isHabit">Quantidade realizada hoje<input type="text" inputmode="decimal" required v-model="state.amounts[item.id]"></label>
+            <label v-else>{{item.goal_type==='financial'?'Total acumulado ('+item.currency+')':item.goal_type==='numeric'?'Total acumulado':'Progresso de hoje (%)'}}<input type="number" required min="0" :max="item.goal_type==='percentage'?100:null" :step="goalStep(item)" v-model.number="state.amounts[item.id]"></label>
             <div class="activity-actions"><button :disabled="state.busy">Salvar check-in</button><button v-if="isHabit && historyFor(item.id).some(row=>row.completed_on===today)" class="ghost" type="button" :disabled="state.busy" @click="checkItem(item.id,0)">Desfazer hoje</button></div>
           </form>
-          <details><summary>Histórico</summary><p v-if="!historyFor(item.id).length">Nenhum check-in ainda.</p><ul><li v-for="row in historyFor(item.id)" :key="row.completed_on ?? row.checked_on">{{format(row.completed_on ?? row.checked_on)}} · {{isHabit?row.quantity+' realizados':goalValue(item,row.amount,row.progress)}}</li></ul></details>
+          <details><summary>Histórico</summary><p v-if="!historyFor(item.id).length">Nenhum check-in ainda.</p><ul>
+            <li v-for="row in historyFor(item.id)" :key="row.completed_on ?? row.checked_on">
+              {{format(row.completed_on ?? row.checked_on)}} · {{isHabit?formatQuantity(row.quantity)+' realizados':goalValue(item,row.amount,row.progress)}}
+              <button v-if="isHabit && !Number(item.is_archived)" type="button" class="ghost" :disabled="state.busy" :aria-label="'Editar check-in de '+format(row.completed_on)" @click="editCheckin(row)">Editar</button>
+            </li>
+          </ul></details>
         </article></div>
       </section>
-      <WorkspaceDialog v-if="state.goalToDelete" title="Excluir meta?" :busy="state.busy" @dismiss="state.goalToDelete=null">
+      <WorkspaceDialog v-if="state.checkinEdit" title="Editar check-in" :description="format(state.checkinEdit.date)" :busy="state.busy" :dirty="changed(state.checkinEdit)" @dismiss="state.checkinEdit=null">
         <template #default="{dismiss}">
-          <p>A meta <strong>{{state.goalToDelete.title}}</strong> e seu histórico de check-ins serão excluídos permanentemente.</p>
+          <form class="editor" @submit.prevent="checkItem(state.checkinEdit.id,state.checkinEdit.amount,state.checkinEdit.date)">
+            <label>Quantidade realizada<input type="text" inputmode="decimal" required v-model="state.checkinEdit.amount"></label>
+            <p v-if="state.error" class="error" role="alert">{{state.error}}</p>
+            <div class="activity-actions"><button type="submit" :disabled="state.busy">Salvar alterações</button><button type="button" class="ghost" :disabled="state.busy" @click="dismiss">Cancelar</button></div>
+          </form>
+        </template>
+      </WorkspaceDialog>
+      <WorkspaceDialog v-if="state.itemToDelete" :title="isHabit?'Excluir hábito':'Excluir meta?'" :description="isHabit?'Tem certeza de que deseja excluir este hábito? Esta ação também removerá seu histórico de registros e não poderá ser desfeita.':null" :busy="state.busy" @dismiss="state.itemToDelete=null">
+        <template #default="{dismiss}">
+          <p v-if="!isHabit">A meta <strong>{{state.itemToDelete.title}}</strong> e seu histórico de check-ins serão excluídos permanentemente.</p>
           <p v-if="state.error" class="error" role="alert">{{state.error}}</p>
           <div class="activity-actions">
             <button type="button" class="ghost" :disabled="state.busy" @click="dismiss">Cancelar</button>
-            <button type="button" class="danger-button" :disabled="state.busy" @click="deleteGoal">{{state.busy?'Excluindo…':'Excluir meta'}}</button>
+            <button type="button" class="danger-button" :disabled="state.busy" @click="deleteItem">{{state.busy?'Excluindo…':isHabit?'Excluir hábito':'Excluir meta'}}</button>
           </div>
         </template>
       </WorkspaceDialog>

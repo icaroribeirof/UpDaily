@@ -22,6 +22,23 @@ function activityNumber(mixed $value, int $min, int $max): int {
     return $number;
 }
 
+function habitQuantity(mixed $value, int $max, bool $allowZero = false): string {
+    $decimal = is_string($value) || is_int($value) || is_float($value)
+        ? str_replace(',', '.', trim((string)$value))
+        : '';
+    if (is_float($value) && str_contains(strtolower($decimal), 'e') && $value > 0 && $value < 1) {
+        $fixed = sprintf('%.6F', $value);
+        if ((float)$fixed === $value) $decimal = $fixed;
+    }
+    if (!preg_match('/^[0-9]+(?:\.[0-9]{1,6})?$/D', $decimal)) {
+        fail('VALIDATION', 'Informe uma quantidade com até seis casas decimais.', 422);
+    }
+    if ((float)$decimal > $max || (!$allowZero && (float)$decimal === 0.0)) {
+        fail('VALIDATION', $allowZero ? "Informe uma quantidade de 0 a $max." : "Informe uma quantidade maior que zero e de até $max.", 422);
+    }
+    return $decimal;
+}
+
 function activityText(mixed $value, int $limit): string {
     if (!is_string($value) || mb_strlen($value) > $limit) {
         fail('VALIDATION', "Revise o texto (limite de $limit caracteres).", 422);
@@ -128,6 +145,20 @@ try {
     if (in_array($domain,['habitos','metas'],true)) {
         $habit = $domain === 'habitos';
         $table = $habit ? 'habits' : 'goals';
+        if ($habit && $method === 'DELETE' && $action === '') {
+            $id = activityNumber($_GET['id'] ?? null,1,PHP_INT_MAX);
+            db()->beginTransaction();
+            if (!activityQuery('SELECT id FROM habits WHERE id=? AND user_id=? FOR UPDATE',[$id,$uid])->fetch()) {
+                db()->rollBack();
+                fail('NOT_FOUND','Hábito não encontrado.',404);
+            }
+            // Legacy imports may lack foreign keys.
+            activityQuery('DELETE FROM habit_completions WHERE habit_id=?',[$id]);
+            activityQuery('DELETE FROM habit_goal_links WHERE habit_id=?',[$id]);
+            activityQuery('DELETE FROM habits WHERE id=? AND user_id=?',[$id,$uid]);
+            db()->commit();
+            ok(['deleted'=>true]);
+        }
         if (!$habit && $method === 'DELETE' && $action === '') {
             $id = activityNumber($_GET['id'] ?? null,1,PHP_INT_MAX);
             db()->beginTransaction();
@@ -151,6 +182,11 @@ try {
         }
         if ($method === 'POST' && $action === 'checkin') {
             $id = activityNumber($data['id'] ?? null,1,PHP_INT_MAX);
+            if ($habit) {
+                $date = array_key_exists('date', $data) ? activityDate($data['date']) : $today;
+                if ($date > $today) fail('VALIDATION','Selecione uma data até hoje.',422);
+                $amount = habitQuantity($data['amount'] ?? null,99,$date === $today);
+            }
             db()->beginTransaction();
             $item = activityQuery("SELECT * FROM $table WHERE id=? AND user_id=? FOR UPDATE",[$id,$uid])->fetch();
             if (!$item || ($habit && $item['is_archived'])) {
@@ -158,13 +194,21 @@ try {
                 fail('NOT_FOUND','Item não encontrado.',404);
             }
             if ($habit) {
-                $amount = activityNumber($data['amount'] ?? null,0,99);
                 if ($today < $item['start_date']) {
                     db()->rollBack();
                     fail('VALIDATION','Este hábito ainda não começou.',422);
                 }
-                if ($amount === 0) activityQuery('DELETE FROM habit_completions WHERE habit_id=? AND completed_on=?',[$id,$today]);
-                else activityQuery('INSERT INTO habit_completions (habit_id,completed_on,quantity) VALUES (?,?,?) ON DUPLICATE KEY UPDATE quantity=?',[$id,$today,$amount,$amount]);
+                if ($date !== $today) {
+                    if (!activityQuery('SELECT habit_id FROM habit_completions WHERE habit_id=? AND completed_on=?',[$id,$date])->fetch()) {
+                        db()->rollBack();
+                        fail('NOT_FOUND','Check-in não encontrado.',404);
+                    }
+                    activityQuery('UPDATE habit_completions SET quantity=? WHERE habit_id=? AND completed_on=?',[$amount,$id,$date]);
+                } elseif ((float)$amount === 0.0) {
+                    activityQuery('DELETE FROM habit_completions WHERE habit_id=? AND completed_on=?',[$id,$date]);
+                } else {
+                    activityQuery('INSERT INTO habit_completions (habit_id,completed_on,quantity) VALUES (?,?,?) ON DUPLICATE KEY UPDATE quantity=?',[$id,$date,$amount,$amount]);
+                }
             } else {
                 $value = null;
                 if ($item['goal_type'] === 'percentage') {
@@ -187,7 +231,7 @@ try {
             if ($habit) {
                 $frequency = $data['frequency'] ?? 'daily';
                 if (!in_array($frequency,['daily','weekly','annual'],true)) fail('VALIDATION','Frequência inválida.',422);
-                $target = activityNumber($data['target_count'] ?? 1,1,1000000);
+                $target = habitQuantity(array_key_exists('target_count', $data) ? $data['target_count'] : 1,1000000);
                 if ($method === 'PUT') {
                     $id = activityNumber($_GET['id'] ?? null,1,PHP_INT_MAX);
                     if (!activityQuery('SELECT id FROM habits WHERE id=? AND user_id=?',[$id,$uid])->fetch()) fail('NOT_FOUND','Hábito não encontrado.',404);
