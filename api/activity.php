@@ -22,7 +22,7 @@ function activityNumber(mixed $value, int $min, int $max): int {
     return $number;
 }
 
-function habitQuantity(mixed $value, int $max, bool $allowZero = false): string {
+function activityQuantity(mixed $value, int $max, bool $allowZero = false): string {
     $decimal = is_string($value) || is_int($value) || is_float($value)
         ? str_replace(',', '.', trim((string)$value))
         : '';
@@ -37,6 +37,24 @@ function habitQuantity(mixed $value, int $max, bool $allowZero = false): string 
         fail('VALIDATION', $allowZero ? "Informe uma quantidade de 0 a $max." : "Informe uma quantidade maior que zero e de até $max.", 422);
     }
     return $decimal;
+}
+
+const NUMERIC_GOAL_MAX = 9999999999;
+
+function numericGoalQuantity(mixed $value, bool $allowZero = false): string {
+    if (is_string($value) && preg_match('/^[1-9][0-9]{0,2}(?:\.[0-9]{3})+,[0-9]{1,6}$/D', trim($value))) {
+        $value = str_replace('.', '', trim($value));
+    }
+    return activityQuantity($value, NUMERIC_GOAL_MAX, $allowZero);
+}
+
+function numericGoalUnits(string $decimal): int {
+    [$whole,$fraction] = array_pad(explode('.', $decimal, 2),2,'');
+    return (int)$whole * 1000000 + (int)str_pad($fraction,6,'0');
+}
+
+function numericGoalProgress(string $amount, string $target): int {
+    return min(100, intdiv(numericGoalUnits($amount) * 100, numericGoalUnits($target)));
 }
 
 function activityText(mixed $value, int $limit): string {
@@ -185,7 +203,7 @@ try {
             if ($habit) {
                 $date = array_key_exists('date', $data) ? activityDate($data['date']) : $today;
                 if ($date > $today) fail('VALIDATION','Selecione uma data até hoje.',422);
-                $amount = habitQuantity($data['amount'] ?? null,99,$date === $today);
+                $amount = activityQuantity($data['amount'] ?? null,99,$date === $today);
             }
             db()->beginTransaction();
             $item = activityQuery("SELECT * FROM $table WHERE id=? AND user_id=? FOR UPDATE",[$id,$uid])->fetch();
@@ -209,6 +227,28 @@ try {
                 } else {
                     activityQuery('INSERT INTO habit_completions (habit_id,completed_on,quantity) VALUES (?,?,?) ON DUPLICATE KEY UPDATE quantity=?',[$id,$date,$amount,$amount]);
                 }
+            } elseif ($item['goal_type'] === 'numeric') {
+                $date = array_key_exists('date', $data) ? activityDate($data['date']) : $today;
+                if ($date > $today) {
+                    db()->rollBack();
+                    fail('VALIDATION','Selecione uma data até hoje.',422);
+                }
+                $value = numericGoalQuantity($data['amount'] ?? null,true);
+                $percent = numericGoalProgress($value,$item['target_amount']);
+                if ($date !== $today) {
+                    $latest = activityQuery('SELECT MAX(checked_on) FROM goal_checkins WHERE goal_id=?',[$id])->fetchColumn();
+                    if (!activityQuery('SELECT goal_id FROM goal_checkins WHERE goal_id=? AND checked_on=?',[$id,$date])->fetch()) {
+                        db()->rollBack();
+                        fail('NOT_FOUND','Check-in não encontrado.',404);
+                    }
+                    activityQuery('UPDATE goal_checkins SET progress=?,amount=? WHERE goal_id=? AND checked_on=?',[$percent,$value,$id,$date]);
+                } else {
+                    $latest = $today;
+                    activityQuery('INSERT INTO goal_checkins (goal_id,checked_on,progress,amount) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE progress=?,amount=?',[$id,$date,$percent,$value,$percent,$value]);
+                }
+                if ($date === $latest) {
+                    activityQuery('UPDATE goals SET progress=?,status=?,current_amount=? WHERE id=? AND user_id=?',[$percent,$percent === 100 ? 'completed' : 'active',$value,$id,$uid]);
+                }
             } else {
                 $value = null;
                 if ($item['goal_type'] === 'percentage') {
@@ -231,7 +271,7 @@ try {
             if ($habit) {
                 $frequency = $data['frequency'] ?? 'daily';
                 if (!in_array($frequency,['daily','weekly','annual'],true)) fail('VALIDATION','Frequência inválida.',422);
-                $target = habitQuantity(array_key_exists('target_count', $data) ? $data['target_count'] : 1,1000000);
+                $target = activityQuantity(array_key_exists('target_count', $data) ? $data['target_count'] : 1,1000000);
                 if ($method === 'PUT') {
                     $id = activityNumber($_GET['id'] ?? null,1,PHP_INT_MAX);
                     if (!activityQuery('SELECT id FROM habits WHERE id=? AND user_id=?',[$id,$uid])->fetch()) fail('NOT_FOUND','Hábito não encontrado.',404);
@@ -244,14 +284,46 @@ try {
                 if (!in_array($priority,['low','medium','high'],true)) fail('VALIDATION','Prioridade inválida.',422);
                 if ($method === 'PUT') {
                     $id = activityNumber($_GET['id'] ?? null,1,PHP_INT_MAX);
-                    if (!activityQuery('SELECT id FROM goals WHERE id=? AND user_id=?',[$id,$uid])->fetch()) fail('NOT_FOUND','Meta não encontrada.',404);
-                    activityQuery('UPDATE goals SET title=?,priority=? WHERE id=? AND user_id=?',[$name,$priority,$id,$uid]);
+                    db()->beginTransaction();
+                    $item = activityQuery('SELECT goal_type,target_amount,current_amount,status FROM goals WHERE id=? AND user_id=? FOR UPDATE',[$id,$uid])->fetch();
+                    if (!$item) {
+                        db()->rollBack();
+                        fail('NOT_FOUND','Meta não encontrada.',404);
+                    }
+                    if ($item['goal_type'] === 'numeric' && array_key_exists('target_amount',$data)) {
+                        $target = numericGoalQuantity($data['target_amount']);
+                        $progress = numericGoalProgress($item['current_amount'] ?? '0',$target);
+                        $status = match ($item['status']) {
+                            'paused', 'cancelled' => $item['status'],
+                            default => $progress === 100 ? 'completed' : 'active',
+                        };
+                        activityQuery('UPDATE goals SET title=?,priority=?,target_amount=?,progress=?,status=? WHERE id=? AND user_id=?',[$name,$priority,$target,$progress,$status,$id,$uid]);
+                        if (numericGoalUnits($target) !== numericGoalUnits($item['target_amount'])) {
+                            activityQuery('UPDATE goal_checkins SET progress=LEAST(100,(CAST(amount*1000000 AS UNSIGNED)*100) DIV CAST(? AS UNSIGNED)) WHERE goal_id=? AND amount IS NOT NULL',[numericGoalUnits($target),$id]);
+                        }
+                    } else {
+                        activityQuery('UPDATE goals SET title=?,priority=? WHERE id=? AND user_id=?',[$name,$priority,$id,$uid]);
+                    }
+                    db()->commit();
                     ok(['id'=>$id]);
                 }
                 $type = $data['goal_type'] ?? 'percentage';
                 if (!in_array($type,['percentage','numeric','financial'],true)) fail('VALIDATION','Tipo de meta inválido.',422);
                 $currency = $type === 'financial' ? ($data['currency'] ?? null) : null;
                 if ($type === 'financial' && !in_array($currency,$currencies,true)) fail('VALIDATION','Selecione uma moeda válida.',422);
+                if ($type === 'numeric') {
+                    $target = numericGoalQuantity($data['target_amount'] ?? null);
+                    $initial = array_key_exists('initial_amount',$data) ? numericGoalQuantity($data['initial_amount'],true) : '0';
+                    $progress = numericGoalProgress($initial,$target);
+                    db()->beginTransaction();
+                    activityQuery('INSERT INTO goals (user_id,title,priority,goal_type,target_amount,current_amount,progress,status) VALUES (?,?,?,?,?,?,?,?)',[$uid,$name,$priority,$type,$target,$initial,$progress,$progress === 100 ? 'completed' : 'active']);
+                    $id = db()->lastInsertId();
+                    if (numericGoalUnits($initial) > 0) {
+                        activityQuery('INSERT INTO goal_checkins (goal_id,checked_on,progress,amount) VALUES (?,?,?,?)',[$id,$today,$progress,$initial]);
+                    }
+                    db()->commit();
+                    ok(['id'=>$id]);
+                }
                 $target = null;
                 if ($type !== 'percentage') {
                     $units = goalAmount($data['target_amount'] ?? null,$type,$currency);

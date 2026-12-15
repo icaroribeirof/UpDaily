@@ -6,10 +6,13 @@
 - Metas de hábitos e check-ins aceitam vírgula ou ponto e até seis casas decimais. O progresso, o histórico e o calendário apresentam as quantidades em português do Brasil. Check-ins anteriores podem ser editados pelo histórico.
 - O indicador do Meu Espaço agora exibe “Registros no diário nesta semana”.
 - O UPDAILY ganhou um manifesto e três ícones derivados do favicon vetorial para instalação como web app.
+- Metas numéricas aceitam até seis casas decimais no valor-alvo, no valor inicial opcional e no progresso. Os valores são apresentados em português do Brasil, e os check-ins podem ser editados pelo histórico.
 
 ### Atualização do banco
 
 Em cada instalação que ainda usa colunas inteiras, importe `db/migrations/004_habit_decimals.sql` pelo phpMyAdmin após as migrações 001 a 003. A migração amplia a precisão de `habits.target_count` e `habit_completions.quantity` e usa InnoDB para os vínculos entre hábitos e metas. Os dados existentes são preservados.
+
+Para as metas numéricas, importe `db/migrations/005_numeric_goal_decimals.sql` após a migração 004. Ela amplia a precisão dos valores das metas e dos check-ins, preservando os dados existentes.
 
 ### Teste em um iPhone
 
